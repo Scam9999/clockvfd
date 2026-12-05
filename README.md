@@ -311,7 +311,6 @@ src/
 ├── ui/Page.h                  // HTML в PROGMEM
 └── util/Timer.h               // таймер на millis()
 lib/NixdorfVFD/                // MIT, фиксированная версия
-legacy/                        // старый Arduino-скетч (для справки, не собирается)
 ```
 
 Внешние библиотеки (`lib_deps` в `platformio.ini`): ArduinoJson 7,
