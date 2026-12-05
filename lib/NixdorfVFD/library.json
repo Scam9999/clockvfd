@@ -1,0 +1,11 @@
+{
+  "name": "NixdorfVFD",
+  "version": "1.0.0",
+  "description": "Arduino library for Nixdorf BA63 VFD customer displays (vendored, MIT)",
+  "license": "MIT",
+  "frameworks": "arduino",
+  "platforms": "espressif8266",
+  "build": {
+    "srcDir": "src"
+  }
+}
