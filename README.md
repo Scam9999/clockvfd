@@ -251,7 +251,7 @@ ArduinoOTA для ESP8266). Для ESP32 нужен отдельный порт 
 |---|---|
 | `sensor.clockvfd_temperature`, `_humidity`, `_pressure`, `_wind_speed`, `_wind_direction`, `_cloud_cover` | погода с часов |
 | `sensor.clockvfd_weather_state` | `idle` / `fetching` / `ok` / `error` / `disabled` |
-| `sensor.clockvfd_uptime`, `_rssi`, `_heap` | диагностика |
+| `sensor.clockvfd_uptime`, `_rssi`, `_heap`, `_boot_count`, `_reset_reason`, `_disconnects` | диагностика |
 | `text.clockvfd_display` («Сообщение на экран») | текст на экран часов |
 | `button.clockvfd_clear` («Очистить экран») | убрать сообщение |
 | `number` («Время показа сообщения») | TTL сообщений, секунды |
@@ -262,14 +262,20 @@ ArduinoOTA для ESP8266). Для ESP32 нужен отдельный порт 
 
 | Топик | Направление | Формат |
 |---|---|---|
-| `clockvfd/state` | часы → HA | JSON: `temp`, `humidity`, `pressure`, `wind_speed`, `wind_deg`, `cloud`, `weather`, `uptime`, `rssi`, `heap`, `ip`, `time` |
+| `clockvfd/state` | часы → HA | JSON: `temp`, `humidity`, `pressure`, `wind_speed`, `wind_deg`, `cloud`, `weather`, `uptime`, `rssi`, `heap`, `boot_count`, `reset_reason`, `disconnects`, `ip`, `time` |
 | `clockvfd/status` | часы → HA | `online` / `offline` (retained, LWT) |
 | `clockvfd/display/set` | HA → часы | текст; `|` или перевод строки делит на две строки |
 | `clockvfd/display/json` | HA → часы | `{"text":"…","ttl":300,"prio":1,"layout":"full"}` |
 | `clockvfd/display/state` | часы → HA | что сейчас на экране |
 | `clockvfd/clear` | HA → часы | очистить сообщение |
-| `clockvfd/config/ttl` | HA → часы | время показа по умолчанию, секунды (retained) |
-| `clockvfd/config/prio` | HA → часы | `1` — показывать ночью, `0` — нет (retained) |
+| `clockvfd/config/ttl` | HA → часы | команда: время показа по умолчанию, секунды |
+| `clockvfd/config/ttl/state` | часы → HA | фактический TTL (retained) |
+| `clockvfd/config/prio` | HA → часы | команда: `1` — показывать ночью, `0` — нет |
+| `clockvfd/config/prio/state` | часы → HA | фактический ночной режим (retained) |
+
+Command- и state-топики разделены намеренно: если публиковать состояние в топик,
+на который устройство подписано, брокер возвращает ему его же сообщение и получается
+бесконечный цикл «принял значение → опубликовал заново».
 
 Путь через `display/json` (`layout`, `ttl`, `prio`) остаётся для автоматизаций, но для ручного
 управления он не нужен: `layout` определяется по `|`, а `ttl`/`prio` берутся из сущностей выше.
@@ -350,6 +356,8 @@ PubSubClient (MQTT), NixdorfVFD (vendored).
 | Погода `weatherValid=false` | Интернет/DNS, `weatherError`/`weatherState` в `/api/status`, доступность `api.open-meteo.com` по HTTP |
 | `mqttState=auth-error` | Неверные пользователь/пароль MQTT (в HA: Настройки → Люди → Пользователи) |
 | `mqttState=error`/`offline` | Адрес/порт брокера, доступность с ESP (ping с ПК), firewall, `mqttHost` — лучше IP, а не имя |
+| Устройство часто мигает `unavailable` в HA | Смотрите `sensor.clockvfd_disconnects` и `_boot_count`: растёт только `disconnects` — рвётся Wi-Fi/сессия брокера (с 0.4.6 keepalive 60 с); растёт и `boot_count` — плата перезагружается, причина в `reset_reason`. В COM-логе (115200) при обрыве пишется `[mqtt] connection lost (<код>: <причина>)` |
+| Сообщение или настройка «повторяются» в журнале HA | Это восстановление последнего состояния HA после `unavailable`→`available`, а не повторная отправка; на дисплее повторов нет — сверяйтесь с ростом `disconnects` |
 | Устройство не появилось в HA | MQTT-интеграция включена в HA; после смены базового топика удалите устройство и подождите ~минуту (конфиги публикуются заново при переподключении) |
 | Сообщение не появляется на экране | Ночной режим (нужен `prio=1`), `messageActive` в `/api/status`, подписка на `clockvfd/display/set` |
 | Устройство само перезагружается | `resetReason`/`resetInfo` в `/api/status`: `Exception`, `Software Watchdog`, `Power on` |

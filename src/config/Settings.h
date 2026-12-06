@@ -6,6 +6,10 @@
 struct Settings {
   uint16_t version = 1;
 
+  // Растёт на каждом старте. В HA видно, была ли перезагрузка (boot_count
+  // увеличился) или только обрыв MQTT (boot_count не меняется).
+  uint32_t bootCount = 0;
+
   String wifiSsid;
   String wifiPassword;
 

@@ -81,8 +81,13 @@ void setup() {
 
   if (!settings.load()) {
     Serial.println("[main] no saved settings, defaults applied");
-    settings.save();
   }
+  // Счётчик загрузок: публикуется в HA (sensor boot_count). Если он растёт —
+  // плата перезагружалась; если растёт только disconnects — рвалась связь MQTT.
+  ++settings.bootCount;
+  settings.save();
+  Serial.printf("[main] boot #%lu, reset reason: %s\n",
+                static_cast<unsigned long>(settings.bootCount), ESP.getResetReason().c_str());
 
   display.begin();
   display.splash();

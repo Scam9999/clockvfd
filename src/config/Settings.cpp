@@ -50,6 +50,7 @@ bool Settings::load() {
   }
 
   version = doc["version"] | kVersion;
+  bootCount = doc["boot"]["count"] | 0UL;
   wifiSsid = doc["wifi"]["ssid"] | "";
   wifiPassword = doc["wifi"]["password"] | "";
   timezone = doc["time"]["tz"] | "YEKT-5";
@@ -79,6 +80,7 @@ bool Settings::save() const {
 
   JsonDocument doc;
   doc["version"] = version;
+  doc["boot"]["count"] = bootCount;
 
   JsonObject wifi = doc["wifi"].to<JsonObject>();
   wifi["ssid"] = wifiSsid;

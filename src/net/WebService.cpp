@@ -433,6 +433,8 @@ void WebService::handleStatus() {
   doc["mqttState"] = mqtt_->stateName();
   doc["mqttDevice"] = mqtt_->deviceId();
   doc["mqttPublished"] = mqtt_->publishedCount();
+  doc["mqttTtl"] = mqtt_->messageTtl();
+  doc["mqttNight"] = mqtt_->messageAtNight();
   doc["messageActive"] = messages_->active();
   if (messages_->active()) {
     doc["messageText"] = messages_->currentText();

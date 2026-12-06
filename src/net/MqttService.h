@@ -30,6 +30,8 @@ class MqttService {
   const String& deviceId() const { return deviceId_; }
   const String& host() const { return host_; }
   uint16_t port() const { return port_; }
+  uint32_t messageTtl() const { return defaultTtlSec_; }
+  uint8_t messageAtNight() const { return defaultPrio_; }
 
   // Вызывается PubSubClient (уже в контексте loop()).
   void onMessage(char* topic, uint8_t* payload, unsigned int length);
@@ -53,6 +55,12 @@ class MqttService {
   String deviceId_;
   String statusTopic_;
   String stateTopic_;
+  // Command- и state-топики для number/switch обязаны быть разными: если
+  // публиковать состояние в тот же топик, на который подписан onMessage,
+  // брокер возвращает устройству его же сообщение — получается бесконечный
+  // цикл «принял значение → опубликовал его заново».
+  String ttlStateTopic_;
+  String prioStateTopic_;
 
   uint32_t nextAttemptAt_ = 0;
   uint32_t retryDelayMs_ = 5000;
@@ -61,6 +69,13 @@ class MqttService {
   uint32_t publishedCount_ = 0;
   uint8_t discoveryIndex_ = 0;
   bool discoveryDone_ = false;
+
+  // Диагностика связи: считаем обрывы и успешные подключения с момента старта.
+  // Обрывы публикуются в HA (sensor disconnects), чтобы отличать мигание
+  // unavailable от реальных перезагрузок (boot_count).
+  bool wasConnected_ = false;
+  uint32_t connects_ = 0;
+  uint32_t disconnects_ = 0;
 
   // Параметры для сообщений из HA (управляются сущностями number/switch в GUI).
   uint32_t defaultTtlSec_ = 60;

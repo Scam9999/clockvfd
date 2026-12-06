@@ -44,6 +44,13 @@ const SensorDef kSensors[] = {
      true},
     {"rssi", "Сигнал Wi-Fi", "signal_strength", "dBm", "{{ value_json.rssi }}", nullptr, true},
     {"heap", "Свободная память", nullptr, "B", "{{ value_json.heap }}", "mdi:memory", true},
+    // Диагностика перезагрузок и обрывов MQTT: помогает отличить рестарт платы
+    // (boot_count растёт) от мигания unavailable из-за потери связи.
+    {"boot_count", "Загрузок", nullptr, nullptr, "{{ value_json.boot_count }}", "mdi:restart", true},
+    {"reset_reason", "Причина сброса", nullptr, nullptr, "{{ value_json.reset_reason }}",
+     "mdi:information-outline", true},
+    {"disconnects", "Обрывы MQTT", nullptr, nullptr, "{{ value_json.disconnects }}",
+     "mdi:lan-disconnect", true},
 };
 
 constexpr uint8_t kSensorCount = sizeof(kSensors) / sizeof(kSensors[0]);
@@ -55,6 +62,34 @@ MqttService* g_mqtt = nullptr;
 void mqttThunk(char* topic, uint8_t* payload, unsigned int length) {
   if (g_mqtt != nullptr) {
     g_mqtt->onMessage(topic, payload, length);
+  }
+}
+
+// Человекочитаемая причина состояния PubSubClient — для лога COM-порта.
+const char* mqttStateText(int state) {
+  switch (state) {
+    case MQTT_CONNECTION_TIMEOUT:
+      return "connection timeout";
+    case MQTT_CONNECTION_LOST:
+      return "connection lost";
+    case MQTT_CONNECT_FAILED:
+      return "connect failed";
+    case MQTT_DISCONNECTED:
+      return "disconnected";
+    case MQTT_CONNECTED:
+      return "connected";
+    case MQTT_CONNECT_BAD_PROTOCOL:
+      return "bad protocol";
+    case MQTT_CONNECT_BAD_CLIENT_ID:
+      return "bad client id";
+    case MQTT_CONNECT_UNAVAILABLE:
+      return "unavailable";
+    case MQTT_CONNECT_BAD_CREDENTIALS:
+      return "bad credentials";
+    case MQTT_CONNECT_UNAUTHORIZED:
+      return "unauthorized";
+    default:
+      return "unknown";
   }
 }
 
@@ -88,9 +123,14 @@ void MqttService::begin(Settings& settings, WifiService& wifi, WeatherService& w
 
   client_.setBufferSize(kBufferSize);
   client_.setCallback(mqttThunk);
-  // PubSubClient соединяется синхронно: если брокер недоступен, попытка иначе
-  // может занять до 15 с и остановить часы. Ограничиваем 2 секундами.
-  net_.setTimeout(2000);
+  // Keepalive 60 с вместо дефолтных 15: брокер не рвёт сессию, если loop()
+  // задержался (обработка веб-запроса, блокирующий publish). Симптом «мигания»
+  // unavailable в HA при этом уходит; обрывы считает disconnects_.
+  client_.setKeepAlive(60);
+  // Ожидание данных в PubSubClient — 4 с (значение в секундах, дефолт 15).
+  // Само TCP-подключение ограничено таймаутом WiFiClient (5 с по умолчанию),
+  // поэтому недоступный брокер не останавливает часы надолго.
+  client_.setSocketTimeout(4);
   applySettings(settings);
 
   Serial.printf("[mqtt] %s, device=%s\n", enabled_ ? "enabled" : "disabled", deviceId_.c_str());
@@ -110,9 +150,12 @@ void MqttService::applySettings(const Settings& settings) {
   baseTopic_ = settings.mqttBaseTopic;
   statusTopic_ = baseTopic_ + "/status";
   stateTopic_ = baseTopic_ + "/state";
+  ttlStateTopic_ = baseTopic_ + "/config/ttl/state";
+  prioStateTopic_ = baseTopic_ + "/config/prio/state";
 
   if (!enabled_) {
     client_.disconnect();
+    wasConnected_ = false;
     discoveryIndex_ = 0;
     discoveryDone_ = false;
     return;
@@ -121,6 +164,7 @@ void MqttService::applySettings(const Settings& settings) {
   client_.setServer(host_.c_str(), port_);
   if (changed) {
     client_.disconnect();
+    wasConnected_ = false;  // смена настроек — не считаем это обрывом связи
     discoveryIndex_ = 0;
     discoveryDone_ = false;
     retryDelayMs_ = kRetryMinMs;
@@ -139,6 +183,15 @@ void MqttService::tick() {
   }
 
   if (!client_.connected()) {
+    if (wasConnected_) {
+      // Соединение было и пропало: фиксируем обрыв и его причину в логе.
+      wasConnected_ = false;
+      ++disconnects_;
+      Serial.printf("[mqtt] connection lost (%d: %s), total %lu, uptime %lu s, heap %u\n",
+                    client_.state(), mqttStateText(client_.state()),
+                    static_cast<unsigned long>(disconnects_), millis() / 1000UL,
+                    ESP.getFreeHeap());
+    }
     if (static_cast<int32_t>(millis() - nextAttemptAt_) < 0) {
       return;
     }
@@ -146,6 +199,7 @@ void MqttService::tick() {
     return;
   }
 
+  wasConnected_ = true;
   client_.loop();
 
   if (!discoveryDone_) {
@@ -184,12 +238,14 @@ void MqttService::connect() {
   lastStateAt_ = 0;
   discoveryIndex_ = 0;
   discoveryDone_ = false;
+  wasConnected_ = true;
+  ++connects_;
 
   client_.publish(statusTopic_.c_str(), "online", true);
   subscribeCommands();
   publishState();
   publishConfigState();
-  Serial.println("[mqtt] connected");
+  Serial.printf("[mqtt] connected (connect #%lu)\n", static_cast<unsigned long>(connects_));
 }
 
 void MqttService::subscribeCommands() {
@@ -285,7 +341,7 @@ void MqttService::publishNumberConfig() {
   doc["name"] = "Время показа сообщения";
   doc["unique_id"] = deviceId_ + "_ttl";
   doc["command_topic"] = baseTopic("config/ttl");
-  doc["state_topic"] = baseTopic("config/ttl");
+  doc["state_topic"] = ttlStateTopic_;
   doc["min"] = 0;
   doc["max"] = 3600;
   doc["step"] = 10;
@@ -306,7 +362,7 @@ void MqttService::publishSwitchConfig() {
   doc["name"] = "Показывать сообщения ночью";
   doc["unique_id"] = deviceId_ + "_night";
   doc["command_topic"] = baseTopic("config/prio");
-  doc["state_topic"] = baseTopic("config/prio");
+  doc["state_topic"] = prioStateTopic_;
   doc["payload_on"] = "1";
   doc["payload_off"] = "0";
   doc["icon"] = "mdi:weather-night";
@@ -344,6 +400,11 @@ void MqttService::publishState() {
   doc["uptime"] = millis() / 1000UL;
   doc["rssi"] = wifi_ != nullptr ? wifi_->rssi() : 0;
   doc["heap"] = ESP.getFreeHeap();
+  // Диагностика: если boot_count растёт — плата перезагружается;
+  // если растёт только disconnects — рвётся связь с брокером/Wi-Fi.
+  doc["boot_count"] = settings_ != nullptr ? settings_->bootCount : 0;
+  doc["reset_reason"] = ESP.getResetReason();
+  doc["disconnects"] = disconnects_;
   if (wifi_ != nullptr) {
     doc["ip"] = wifi_->ip();
   }
@@ -375,8 +436,8 @@ void MqttService::publishConfigState() {
   if (!client_.connected()) {
     return;
   }
-  client_.publish(baseTopic("config/ttl").c_str(), String(defaultTtlSec_).c_str(), true);
-  client_.publish(baseTopic("config/prio").c_str(), String(defaultPrio_).c_str(), true);
+  client_.publish(ttlStateTopic_.c_str(), String(defaultTtlSec_).c_str(), true);
+  client_.publish(prioStateTopic_.c_str(), String(defaultPrio_).c_str(), true);
 }
 
 void MqttService::onMessage(char* topic, uint8_t* payload, unsigned int length) {
@@ -413,6 +474,9 @@ void MqttService::onMessage(char* topic, uint8_t* payload, unsigned int length) 
     if (value > 3600) {
       value = 3600;
     }
+    if (static_cast<uint32_t>(value) == defaultTtlSec_) {
+      return;  // значение не изменилось — не плодим публикации
+    }
     defaultTtlSec_ = static_cast<uint32_t>(value);
     publishConfigState();
     Serial.printf("[mqtt] message ttl = %lu s\n", static_cast<unsigned long>(defaultTtlSec_));
@@ -420,7 +484,11 @@ void MqttService::onMessage(char* topic, uint8_t* payload, unsigned int length) 
   }
 
   if (prioTopic == topic) {
-    defaultPrio_ = text.toInt() > 0 ? 1 : 0;
+    const uint8_t prio = text.toInt() > 0 ? 1 : 0;
+    if (prio == defaultPrio_) {
+      return;  // значение не изменилось — не плодим публикации
+    }
+    defaultPrio_ = prio;
     publishConfigState();
     Serial.printf("[mqtt] show at night = %u\n", defaultPrio_);
     return;
